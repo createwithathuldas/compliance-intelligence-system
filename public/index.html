@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Compliance Intelligence System</title>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        'theme-primary': '#7DAACB',
+                        'theme-secondary': '#E8DBB3',
+                        'theme-bg': '#FFFDEB',
+                        'theme-accent': '#CE2626',
+                        'theme-text': '#1a1a1a',
+                        'theme-text-secondary': '#4a4a4a',
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+        .animate-spin { animation: spin 1s linear infinite; }
+        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        .fade-in { animation: fadeIn 0.3s ease-out; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: #f1f1f1; }
+        ::-webkit-scrollbar-thumb { background: #7DAACB; border-radius: 4px; }
+    </style>
+</head>
+<body class="bg-theme-bg min-h-screen">
+    <div id="root"></div>
+    
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+        const API_BASE_URL = 'http://localhost:8000/api';
+        
+        // Icons component
+        const Icon = ({ name, className = "w-5 h-5" }) => {
+            const iconRef = useRef(null);
+            useEffect(() => {
+                if (iconRef.current && lucide[name]) {
+                    iconRef.current.innerHTML = '';
+                    const svg = lucide.createElement(lucide[name]);
+                    svg.setAttribute('class', className);
+                    iconRef.current.appendChild(svg);
+                }
+            }, [name, className]);
+            return <span ref={iconRef} className="inline-flex" />;
+        };
+        
+        // File Upload Component
+        function FileUpload({ onUploadComplete }) {
+            const [isDragging, setIsDragging] = useState(false);
+            const [uploadStatus, setUploadStatus] = useState({ status: 'idle', progress: 0, message: '' });
+            
+            const handleDragOver = (e) => { e.preventDefault(); setIsDragging(true); };
+            const handleDragLeave = (e) => { e.preventDefault(); setIsDragging(false); };
+            
+            const handleDrop = (e) => {
+                e.preventDefault();
+                setIsDragging(false);
+                const files = e.dataTransfer.files;
+                if (files.length > 0) handleFile(files[0]);
+            };
+            
+            const handleFileInput = (e) => {
+                const files = e.target.files;
+                if (files && files.length > 0) handleFile(files[0]);
+            };
+            
+            const handleFile = async (file) => {
+                if (!file.name.toLowerCase().endsWith('.pdf')) {
+                    setUploadStatus({ status: 'error', progress: 0, message: 'Only PDF files are allowed' });
+                    return;
+                }
+                if (file.size > 50 * 1024 * 1024) {
+                    setUploadStatus({ status: 'error', progress: 0, message: 'File size must be less than 50MB' });
+                    return;
+                }
+                
+                setUploadStatus({ status: 'uploading', progress: 0, message: 'Uploading file...' });
+                
+                try {
+                    const formData = new FormData();
+                    formData.append('file', file);
+                    
+                    const response = await fetch(`${API_BASE_URL}/documents/upload`, {
+                        method: 'POST',
+                        body: formData
+                    });
+                    
+                    if (!response.ok) throw new Error('Upload failed');
+                    
+                    const data = await response.json();
+                    const documentId = data.document_id;
+                    
+                    setUploadStatus({ status: 'processing', progress: 10, message: 'Starting document processing...', documentId });
+                    pollProcessingStatus(documentId, file.name);
+                } catch (error) {
+                    setUploadStatus({ status: 'error', progress: 0, message: error.message });
+                }
+            };
+            
+            const pollProcessingStatus = (documentId, fileName) => {
+                const pollInterval = setInterval(async () => {
+                    try {
+                        const response = await fetch(`${API_BASE_URL}/documents/${documentId}/status`);
+                        if (!response.ok) { clearInterval(pollInterval); return; }
+                        
+                        const status = await response.json();
+                        setUploadStatus({
+                            status: status.status === 'completed' ? 'completed' : 'processing',
+                            progress: status.progress_percent,
+                            message: status.message,
+                            documentId
+                        });
+                        
+                        if (status.status === 'completed') {
+                            clearInterval(pollInterval);
+                            setTimeout(() => onUploadComplete(documentId, fileName), 1000);
+                        } else if (status.status === 'failed') {
+                            clearInterval(pollInterval);
+                            setUploadStatus({ status: 'error', progress: 0, message: status.message });
+                        }
+                    } catch (error) {
+                        clearInterval(pollInterval);
+                    }
+                }, 2000);
+            };
+            
+            const getStatusIcon = () => {
+                switch (uploadStatus.status) {
+                    case 'uploading':
+                    case 'processing':
+                        return <div className="w-12 h-12 border-4 border-theme-primary border-t-transparent rounded-full animate-spin" />;
+                    case 'completed':
+                        return <div className="w-12 h-12 bg-green-500 rounded-full flex items-center justify-center text-white text-2xl">✓</div>;
+                    case 'error':
+                        return <div className="w-12 h-12 bg-theme-accent rounded-full flex items-center justify-center text-white text-2xl">!</div>;
+                    default:
+                        return <div className="w-12 h-12 bg-theme-primary/20 rounded-full flex items-center justify-center text-theme-primary text-2xl">↑</div>;
+                }
+            };
+            
+            return (
+                <div className="max-w-2xl mx-auto">
+                    <div className="text-center mb-8">
+                        <h2 className="text-3xl font-bold text-theme-text mb-3">Upload Compliance Document</h2>
+                        <p className="text-theme-text-secondary">Upload a PDF document to analyze its contents, extract key insights, and chat with it.</p>
+                    </div>
+                    
+                    {(uploadStatus.status === 'idle' || uploadStatus.status === 'error') ? (
+                        <div
+                            onDragOver={handleDragOver}
+                            onDragLeave={handleDragLeave}
+                            onDrop={handleDrop}
+                            className={`relative border-2 border-dashed rounded-2xl p-12 text-center transition-all ${
+                                isDragging ? 'border-theme-primary bg-theme-primary/5' : 'border-gray-300 hover:border-theme-primary hover:bg-gray-50'
+                            }`}
+                        >
+                            <input type="file" accept=".pdf" onChange={handleFileInput} className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" />
+                            <div className="flex flex-col items-center">
+                                <div className="w-20 h-20 bg-theme-secondary/30 rounded-full flex items-center justify-center mb-4 text-4xl">📄</div>
+                                <h3 className="text-lg font-semibold text-theme-text mb-2">Drag & drop your PDF here</h3>
+                                <p className="text-theme-text-secondary mb-4">or click to browse files</p>
+                                <div className="flex items-center gap-2 text-sm text-theme-text-secondary">
+                                    <span className="px-3 py-1 bg-theme-secondary/30 rounded-full">PDF only</span>
+                                    <span className="px-3 py-1 bg-theme-secondary/30 rounded-full">Max 50MB</span>
+                                </div>
+                            </div>
+                        </div>
+                    ) : (
+                        <div className="bg-white rounded-2xl shadow-lg p-8">
+                            <div className="flex flex-col items-center">
+                                {getStatusIcon()}
+                                <h3 className="text-lg font-semibold text-theme-text mt-4 mb-2">
+                                    {uploadStatus.status === 'completed' ? 'Processing Complete!' : 
+                                     uploadStatus.status === 'uploading' ? 'Uploading...' : 'Processing Document...'}
+                                </h3>
+                                <p className="text-theme-text-secondary text-center mb-6">{uploadStatus.message}</p>
+                                <div className="w-full max-w-md">
+                                    <div className="flex justify-between text-sm text-theme-text-secondary mb-2">
+                                        <span>Progress</span>
+                                        <span>{uploadStatus.progress}%</span>
+                                    </div>
+                                    <div className="w-full h-3 bg-gray-200 rounded-full overflow-hidden">
+                                        <div className="h-full bg-theme-primary transition-all duration-500" style={{ width: `${uploadStatus.progress}%` }} />
+                                    </div>
+                                </div>
+                                {uploadStatus.status === 'processing' && (
+                                    <div className="mt-6 grid grid-cols-2 gap-4 text-sm">
+                                        <div className={`flex items-center gap-2 ${uploadStatus.progress >= 10 ? 'text-green-600' : 'text-gray-400'}`}>
+                                            <span>✓</span><span>Extracting text</span>
+                                        </div>
+                                        <div className={`flex items-center gap-2 ${uploadStatus.progress >= 30 ? 'text-green-600' : 'text-gray-400'}`}>
+                                            <span>✓</span><span>Chunking document</span>
+                                        </div>
+                                        <div className={`flex items-center gap-2 ${uploadStatus.progress >= 50 ? 'text-green-600' : 'text-gray-400'}`}>
+                                            <span>✓</span><span>Generating embeddings</span>
+                                        </div>
+                                        <div className={`flex items-center gap-2 ${uploadStatus.progress >= 80 ? 'text-green-600' : 'text-gray-400'}`}>
+                                            <span>✓</span><span>Storing in database</span>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    )}
+                    
+                    {uploadStatus.status === 'error' && (
+                        <div className="mt-4 p-4 bg-theme-accent/10 border border-theme-accent/20 rounded-lg flex items-center gap-3">
+                            <span className="text-theme-accent">!</span>
+                            <p className="text-theme-accent">{uploadStatus.message}</p>
+                        </div>
+                    )}
+                    
+                    <div className="mt-12 grid grid-cols-1 md:grid-cols-3 gap-6">
+                        <div className="bg-white rounded-xl p-6 shadow-sm border border-gray-100">
+                            <div className="w-10 h-10 bg-theme-primary/10 rounded-lg flex items-center justify-center mb-4 text-xl">📄</div>
+                            <h4 className="font-semibold text-theme-text mb-2">Smart Extraction</h4>
+                            <p className="text-sm text-theme-text-secondary">Automatically extracts text, tables, and document structure from PDFs.</p>
+                        </div>
+                        <div className="bg-white rounded-xl p-6 shadow-sm border border-gray-100">
+                            <div className="w-10 h-10 bg-theme-secondary/50 rounded-lg flex items-center justify-center mb-4 text-xl">📊</div>
+                            <h4 className="font-semibold text-theme-text mb-2">Visual Insights</h4>
+                            <p className="text-sm text-theme-text-secondary">Get charts and analytics showing key topics, sections, and risk levels.</p>
+                        </div>
+                        <div className="bg-white rounded-xl p-6 shadow-sm border border-gray-100">
+                            <div className="w-10 h-10 bg-theme-primary/10 rounded-lg flex items-center justify-center mb-4 text-xl">💬</div>
+                            <h4 className="font-semibold text-theme-text mb-2">Interactive Chat</h4>
+                            <p className="text-sm text-theme-text-secondary">Ask questions about the document and get accurate, sourced answers.</p>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+        
+        // Dashboard Component
+        function Dashboard({ documentId, documentName, onNavigateToChat }) {
+            const [overview, setOverview] = useState(null);
+            const [loading, setLoading] = useState(true);
+            const [error, setError] = useState(null);
+            
+            useEffect(() => { fetchOverview(); }, [documentId]);
+            
+            const fetchOverview = async () => {
+                try {
+                    setLoading(true);
+                    const response = await fetch(`${API_BASE_URL}/documents/${documentId}/overview`);
+                    if (!response.ok) throw new Error('Failed to fetch document overview');
+                    const data = await response.json();
+                    setOverview(data);
+                } catch (err) {
+                    setError(err.message);
+                } finally {
+                    setLoading(false);
+                }
+            };
+            
+            const getRiskColor = (risk) => {
+                switch (risk.toLowerCase()) {
+                    case 'high': return 'bg-theme-accent text-white';
+                    case 'medium': return 'bg-theme-secondary text-theme-text';
+                    default: return 'bg-theme-primary/20 text-theme-primary';
+                }
+            };
+            
+            if (loading) {
+                return (
+                    <div className="flex flex-col items-center justify-center py-20">
+                        <div className="w-12 h-12 border-4 border-theme-primary border-t-transparent rounded-full animate-spin mb-4" />
+                        <p className="text-theme-text-secondary">Loading document overview...</p>
+                    </div>
+                );
+            }
+            
+            if (error) {
+                return (
+                    <div className="flex flex-col items-center justify-center py-20">
+                        <div className="text-theme-accent text-4xl mb-4">!</div>
+                        <p className="text-theme-accent mb-4">{error}</p>
+                        <button onClick={fetchOverview} className="px-4 py-2 bg-theme-primary text-white rounded-lg">Retry</button>
+                    </div>
+                );
+            }
+            
+            if (!overview) return null;
+            
+            const { stats, topics, sections } = overview;
+            
+            return (
+                <div className="space-y-6">
+                    <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+                        <div>
+                            <h2 className="text-2xl font-bold text-theme-text">Document Overview</h2>
+                            <p className="text-theme-text-secondary flex items-center gap-2 mt-1">📄 {documentName}</p>
+                        </div>
+                        <button onClick={onNavigateToChat} className="flex items-center gap-2 px-6 py-3 bg-theme-primary text-white rounded-lg hover:bg-theme-primary/90">
+                            💬 Start Chat →
+                        </button>
+                    </div>
+                    
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                        <div className="bg-white rounded-xl p-6 shadow-sm border border-gray-100">
+                            <div className="flex items-center gap-3 mb-2">
+                                <div className="w-10 h-10 bg-theme-primary/10 rounded-lg flex items-center justify-center text-xl">📄</div>
+                                <span className="text-sm text-theme-text-secondary">Pages</span>
+                            </div>
+                            <p className="text-3xl font-bold text-theme-text">{stats.total_pages}</p>
+                        </div>
+                        <div className="bg-white rounded-xl p-6 shadow-sm border border-gray-100">
+                            <div className="flex items-center gap-3 mb-2">
+                                <div className="w-10 h-10 bg-theme-secondary/50 rounded-lg flex items-center justify-center text-xl">📝</div>
+                                <span className="text-sm text-theme-text-secondary">Words</span>
+                            </div>
+                            <p className="text-3xl font-bold text-theme-text">{stats.total_words.toLocaleString()}</p>
+                        </div>
+                        <div className="bg-white rounded-xl p-6 shadow-sm border border-gray-100">
+                            <div className="flex items-center gap-3 mb-2">
+                                <div className="w-10 h-10 bg-theme-primary/10 rounded-lg flex items-center justify-center text-xl">🧩</div>
+                                <span className="text-sm text-theme-text-secondary">Chunks</span>
+                            </div>
+                            <p className="text-3xl font-bold text-theme-text">{stats.total_chunks}</p>
+                        </div>
+                        <div className="bg-white rounded-xl p-6 shadow-sm border border-gray-100">
+                            <div className="flex items-center gap-3 mb-2">
+                                <div className="w-10 h-10 bg-theme-secondary/50 rounded-lg flex items-center justify-center text-xl">📑</div>
+                                <span className="text-sm text-theme-text-secondary">Sections</span>
+                            </div>
+                            <p className="text-3xl font-bold text-theme-text">{stats.total_sections}</p>
+                        </div>
+                    </div>
+                    
+                    <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
+                        <div className="p-6 border-b border-gray-100">
+                            <h3 className="text-lg font-semibold text-theme-text flex items-center gap-2">
+                                ⚠️ Key Compliance Topics
+                            </h3>
+                        </div>
+                        <div className="overflow-x-auto">
+                            <table className="w-full">
+                                <thead className="bg-gray-50">
+                                    <tr>
+                                        <th className="px-6 py-3 text-left text-xs font-medium text-theme-text-secondary uppercase">Topic</th>
+                                        <th className="px-6 py-3 text-left text-xs font-medium text-theme-text-secondary uppercase">Mentions</th>
+                                        <th className="px-6 py-3 text-left text-xs font-medium text-theme-text-secondary uppercase">Risk Level</th>
+                                        <th className="px-6 py-3 text-left text-xs font-medium text-theme-text-secondary uppercase">Sections</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-gray-100">
+                                    {topics.map((topic, index) => (
+                                        <tr key={index} className="hover:bg-gray-50">
+                                            <td className="px-6 py-4 text-sm font-medium text-theme-text">{topic.topic}</td>
+                                            <td className="px-6 py-4 text-sm text-theme-text-secondary">{topic.mentions}</td>
+                                            <td className="px-6 py-4">
+                                                <span className={`px-3 py-1 text-xs font-medium rounded-full ${getRiskColor(topic.risk_level)}`}>
+                                                    {topic.risk_level}
+                                                </span>
+                                            </td>
+                                            <td className="px-6 py-4 text-sm text-theme-text-secondary">
+                                                {topic.relevant_sections.slice(0, 3).join(', ')}
+                                                {topic.relevant_sections.length > 3 && ` +${topic.relevant_sections.length - 3} more`}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                    
+                    <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
+                        <div className="p-6 border-b border-gray-100">
+                            <h3 className="text-lg font-semibold text-theme-text">Document Sections</h3>
+                        </div>
+                        <div className="overflow-x-auto">
+                            <table className="w-full">
+                                <thead className="bg-gray-50">
+                                    <tr>
+                                        <th className="px-6 py-3 text-left text-xs font-medium text-theme-text-secondary uppercase">Section Name</th>
+                                        <th className="px-6 py-3 text-left text-xs font-medium text-theme-text-secondary uppercase">Page Range</th>
+                                        <th className="px-6 py-3 text-left text-xs font-medium text-theme-text-secondary uppercase">Word Count</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-gray-100">
+                                    {sections.map((section, index) => (
+                                        <tr key={index} className="hover:bg-gray-50">
+                                            <td className="px-6 py-4 text-sm font-medium text-theme-text">{section.name}</td>
+                                            <td className="px-6 py-4 text-sm text-theme-text-secondary">Pages {section.page_start} - {section.page_end}</td>
+                                            <td className="px-6 py-4 text-sm text-theme-text-secondary">{section.word_count.toLocaleString()}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+        
+        // Chat Interface Component
+        function ChatInterface({ documentId, documentName }) {
+            const [messages, setMessages] = useState([
+                {
+                    role: 'assistant',
+                    content: `Hello! I've analyzed "${documentName}". Ask me anything about this document - I can help you find specific information, summarize sections, or answer compliance-related questions.`,
+                    timestamp: new Date().toISOString()
+                }
+            ]);
+            const [input, setInput] = useState('');
+            const [isLoading, setIsLoading] = useState(false);
+            const messagesEndRef = useRef(null);
+            
+            useEffect(() => {
+                messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+            }, [messages]);
+            
+            const handleSubmit = async (e) => {
+                e.preventDefault();
+                if (!input.trim() || isLoading) return;
+                
+                const userMessage = {
+                    role: 'user',
+                    content: input.trim(),
+                    timestamp: new Date().toISOString()
+                };
+                
+                setMessages(prev => [...prev, userMessage]);
+                setInput('');
+                setIsLoading(true);
+                
+                try {
+                    const response = await fetch(`${API_BASE_URL}/chat/ask`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            document_id: documentId,
+                            question: userMessage.content
+                        })
+                    });
+                    
+                    if (!response.ok) throw new Error('Failed to get response');
+                    
+                    const data = await response.json();
+                    
+                    const assistantMessage = {
+                        role: 'assistant',
+                        content: data.answer,
+                        timestamp: new Date().toISOString(),
+                        sources: data.sources
+                    };
+                    
+                    setMessages(prev => [...prev, assistantMessage]);
+                } catch (err) {
+                    setMessages(prev => [...prev, {
+                        role: 'assistant',
+                        content: 'Sorry, I encountered an error while processing your question. Please try again.',
+                        timestamp: new Date().toISOString()
+                    }]);
+                } finally {
+                    setIsLoading(false);
+                }
+            };
+            
+            const formatTime = (timestamp) => {
+                return new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            };
+            
+            const clearChat = async () => {
+                try {
+                    await fetch(`${API_BASE_URL}/chat/history/${documentId}`, { method: 'DELETE' });
+                    setMessages([{
+                        role: 'assistant',
+                        content: `Chat cleared. Ask me anything about "${documentName}".`,
+                        timestamp: new Date().toISOString()
+                    }]);
+                } catch (err) {
+                    console.error('Failed to clear chat:', err);
+                }
+            };
+            
+            return (
+                <div className="flex flex-col h-[calc(100vh-200px)] max-h-[800px]">
+                    <div className="bg-white rounded-t-xl border border-gray-200 border-b-0 p-4 flex items-center justify-between">
+                        <div className="flex items-center gap-3">
+                            <div className="w-10 h-10 bg-theme-primary/10 rounded-lg flex items-center justify-center text-xl">🤖</div>
+                            <div>
+                                <h3 className="font-semibold text-theme-text">Document Assistant</h3>
+                                <p className="text-sm text-theme-text-secondary">📄 {documentName}</p>
+                            </div>
+                        </div>
+                        <button onClick={clearChat} className="text-sm text-theme-text-secondary hover:text-theme-accent">Clear Chat</button>
+                    </div>
+                    
+                    <div className="flex-1 bg-white border-x border-gray-200 overflow-y-auto p-4 space-y-4">
+                        {messages.map((message, index) => (
+                            <div key={index} className={`flex gap-3 ${message.role === 'user' ? 'flex-row-reverse' : ''}`}>
+                                <div className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 ${
+                                    message.role === 'user' ? 'bg-theme-primary text-white' : 'bg-theme-secondary text-theme-text'
+                                }`}>
+                                    {message.role === 'user' ? '👤' : '🤖'}
+                                </div>
+                                <div className={`max-w-[80%] ${message.role === 'user' ? 'items-end' : 'items-start'}`}>
+                                    <div className={`rounded-2xl px-4 py-3 ${
+                                        message.role === 'user' ? 'bg-theme-primary text-white' : 'bg-gray-100 text-theme-text'
+                                    }`}>
+                                        <p className="whitespace-pre-wrap">{message.content}</p>
+                                    </div>
+                                    {message.role === 'assistant' && message.sources && message.sources.length > 0 && (
+                                        <div className="mt-2 flex flex-wrap gap-2">
+                                            {message.sources.map((source, idx) => (
+                                                <span key={idx} className="inline-flex items-center gap-1 px-2 py-1 bg-theme-secondary/30 text-xs text-theme-text rounded-full">
+                                                    📄 {source.section} (p.{source.pages})
+                                                </span>
+                                            ))}
+                                        </div>
+                                    )}
+                                    <span className="text-xs text-theme-text-secondary mt-1 block">{formatTime(message.timestamp)}</span>
+                                </div>
+                            </div>
+                        ))}
+                        
+                        {isLoading && (
+                            <div className="flex gap-3">
+                                <div className="w-8 h-8 rounded-full bg-theme-secondary flex items-center justify-center">🤖</div>
+                                <div className="bg-gray-100 rounded-2xl px-4 py-3 flex items-center gap-2">
+                                    <div className="w-4 h-4 border-2 border-theme-primary border-t-transparent rounded-full animate-spin" />
+                                    <span className="text-sm text-theme-text-secondary">Thinking...</span>
+                                </div>
+                            </div>
+                        )}
+                        <div ref={messagesEndRef} />
+                    </div>
+                    
+                    <form onSubmit={handleSubmit} className="bg-white border border-gray-200 rounded-b-xl p-4">
+                        <div className="flex gap-3">
+                            <input
+                                type="text"
+                                value={input}
+                                onChange={(e) => setInput(e.target.value)}
+                                placeholder="Ask a question about the document..."
+                                disabled={isLoading}
+                                className="flex-1 px-4 py-3 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-theme-primary disabled:bg-gray-50"
+                            />
+                            <button
+                                type="submit"
+                                disabled={isLoading || !input.trim()}
+                                className="px-6 py-3 bg-theme-primary text-white rounded-lg hover:bg-theme-primary/90 disabled:bg-gray-300 disabled:cursor-not-allowed flex items-center gap-2"
+                            >
+                                {isLoading ? (
+                                    <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                                ) : (
+                                    <>📤 Send</>
+                                )}
+                            </button>
+                        </div>
+                        <p className="text-xs text-theme-text-secondary mt-2 text-center">Answers are based solely on the uploaded document content.</p>
+                    </form>
+                </div>
+            );
+        }
+        
+        // Main App Component
+        function App() {
+            const [currentView, setCurrentView] = useState('upload');
+            const [documentId, setDocumentId] = useState(null);
+            const [documentName, setDocumentName] = useState('');
+            
+            const handleUploadComplete = (id, name) => {
+                setDocumentId(id);
+                setDocumentName(name);
+                setCurrentView('dashboard');
+            };
+            
+            const handleNavigate = (view) => {
+                setCurrentView(view);
+            };
+            
+            return (
+                <div className="min-h-screen bg-theme-bg">
+                    <header className="bg-white border-b border-gray-200 sticky top-0 z-50">
+                        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                            <div className="flex items-center justify-between h-16">
+                                <div className="flex items-center gap-3">
+                                    <div className="w-10 h-10 bg-theme-primary rounded-lg flex items-center justify-center text-white text-xl">🛡️</div>
+                                    <div>
+                                        <h1 className="text-xl font-bold text-theme-text">Compliance Intelligence</h1>
+                                        <p className="text-xs text-theme-text-secondary">AI-Powered Document Analysis</p>
+                                    </div>
+                                </div>
+                                
+                                {documentId && (
+                                    <nav className="flex items-center gap-2">
+                                        <button onClick={() => handleNavigate('upload')} className={`flex items-center gap-2 px-4 py-2 rounded-lg ${currentView === 'upload' ? 'bg-theme-primary text-white' : 'text-theme-text-secondary hover:bg-gray-100'}`}>
+                                            📄 <span className="hidden sm:inline">Upload</span>
+                                        </button>
+                                        <button onClick={() => handleNavigate('dashboard')} className={`flex items-center gap-2 px-4 py-2 rounded-lg ${currentView === 'dashboard' ? 'bg-theme-primary text-white' : 'text-theme-text-secondary hover:bg-gray-100'}`}>
+                                            📊 <span className="hidden sm:inline">Overview</span>
+                                        </button>
+                                        <button onClick={() => handleNavigate('chat')} className={`flex items-center gap-2 px-4 py-2 rounded-lg ${currentView === 'chat' ? 'bg-theme-primary text-white' : 'text-theme-text-secondary hover:bg-gray-100'}`}>
+                                            💬 <span className="hidden sm:inline">Chat</span>
+                                        </button>
+                                    </nav>
+                                )}
+                            </div>
+                        </div>
+                    </header>
+                    
+                    <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+                        {currentView === 'upload' && <FileUpload onUploadComplete={handleUploadComplete} />}
+                        {currentView === 'dashboard' && documentId && <Dashboard documentId={documentId} documentName={documentName} onNavigateToChat={() => handleNavigate('chat')} />}
+                        {currentView === 'chat' && documentId && <ChatInterface documentId={documentId} documentName={documentName} />}
+                    </main>
+                    
+                    <footer className="bg-white border-t border-gray-200 mt-auto">
+                        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
+                            <p className="text-center text-sm text-theme-text-secondary">Compliance Intelligence System - Local AI Document Analysis</p>
+                        </div>
+                    </footer>
+                </div>
+            );
+        }
+        
+        // Render the app
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
